@@ -1,47 +1,24 @@
-name: Shortcut test
+name: Shortcut test (Xcode 26)
 on:
   push:
-    branches: [ci/shortcut-test]
+    branches: [ci/shortcut-test-intel]
 jobs:
   build:
-    name: PR as it is (lint, simulator and device), then the test app
-    runs-on: xcode-27
-    timeout-minutes: 90
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    runs-on: macos-26-intel
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 2 }
-      - run: git checkout -q HEAD~1 && git log -1 --stat
-      - run: xcrun swift-format lint --strict $(git ls-files 'PlayerIntents/*.swift') AudioBooth/AudioBooth/Services/PlayerManager.swift
-      - name: Build the PR for simulator and device
-        run: |
-          xcodebuild -version
-          status=0
-          for platform in "iOS Simulator" "iOS"; do
-            log="$RUNNER_TEMP/${platform// /-}.log"
-            xcodebuild build -project AudioBooth/AudioBooth.xcodeproj -scheme AudioBooth -destination "generic/platform=$platform" \
-              -derivedDataPath "$RUNNER_TEMP/dd" -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO > "$log" 2>&1 || status=1
-            echo "== $platform"; grep -E 'BUILD (SUCCEEDED|FAILED)|error:|(PlayPodcastEpisodeIntent|PlayerManager|PlayerManagerProtocol)\.swift.*warning:' "$log" | sort -u | head -30
-          done
-          exit $status
-      - name: The action as Shortcuts sees it
-        run: |
-          app=$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphoneos/AudioBooth.app)
-          find "$app" -name extract.actionsdata -path '*AudioBooth.app/Metadata*' -exec jq -c '.actions.PlayPodcastEpisodeIntent | {title: .title.key, openAppWhenRun, parameters: [.parameters[]? | {name, title: .title.key, isOptional}]}' {} \;
+      - run: python3 ci/xcode26.py && plutil -lint AudioBooth/AudioBooth.xcodeproj/project.pbxproj && git status --short
       - name: Build the test app
         run: |
-          git checkout -q "$GITHUB_SHA"
-          for archs in "arm64 x86_64" "arm64"; do
-            log="$RUNNER_TEMP/test-app.log"
-            xcodebuild build -project AudioBooth/AudioBooth.xcodeproj -scheme AudioBooth -configuration Debug \
-              -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd-test" \
-              -skipPackagePluginValidation -skipMacroValidation "ARCHS=$archs" ONLY_ACTIVE_ARCH=NO > "$log" 2>&1 && built=1 && break
-            echo "$archs failed"; grep -E 'error:' "$log" | sort -u | head -30
-          done
-          [ "$built" = 1 ]
-          app="$RUNNER_TEMP/dd-test/Build/Products/Debug-iphonesimulator/AudioBooth.app"
-          lipo -archs "$app/AudioBooth"
+          log="$RUNNER_TEMP/build.log"
+          xcodebuild build -project AudioBooth/AudioBooth.xcodeproj -scheme AudioBooth -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            -skipPackagePluginValidation -skipMacroValidation ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO > "$log" 2>&1 \
+            || { grep -E 'error:' "$log" | sort -u | head -60; tail -15 "$log"; exit 1; }
+          app="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/AudioBooth.app"
+          grep -E 'BUILD SUCCEEDED|(PlayPodcastEpisodeIntent|PlayerManager|PlayerManagerProtocol)\.swift.*warning:' "$log" | sort -u
+          jq -c '.actions.PlayPodcastEpisodeIntent | {title: .title.key, openAppWhenRun, parameters: [.parameters[]? | {name, title: .title.key, isOptional}]}' "$app/Metadata.appintents/extract.actionsdata"
           ditto -c -k --keepParent "$app" app.zip
       - uses: actions/upload-artifact@v4
         with: { name: app, path: app.zip, retention-days: 3 }
@@ -51,7 +28,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: xcode-27, ios: "27.2", device: "iPhone 17e" }
           - { os: macos-26-intel, ios: "26.5", device: "iPhone SE (3rd generation)" }
           - { os: macos-26-intel, ios: "26.5", device: "iPad mini (A17 Pro)" }
           - { os: macos-15-intel, ios: "18.6", device: "iPhone SE (3rd generation)" }

@@ -72,7 +72,7 @@ enum ShortcutTest {
       try await Task.sleep(for: .seconds(wait))
       let intent = SetSleepTimerWithDurationIntent()
       intent.duration = Measurement(value: 30, unit: .minutes)
-      _ = try await intent.callAsFunction(donate: false)
+      try await run(intent)
       let kept = player?.timer.current != TimerPickerSheet.Model.Selection.none
       try await Task.sleep(for: .milliseconds(300))
       log("INFO sleep timer set after waiting \(wait) more seconds: running \(kept), player ready \(player?.isPlaying ?? false)")
@@ -101,7 +101,14 @@ enum ShortcutTest {
     intent.episodeID = episode
     intent.podcastID = podcast
     intent.startTime = start
-    _ = try await intent.callAsFunction(donate: false)
+    try await run(intent)
+  }
+
+  private static func run(_ intent: some AppIntent) async throws {
+    guard let runner = IntentRunner(intent: intent) as Any as? any RunnableIntent else {
+      throw CocoaError(.featureUnsupported)
+    }
+    try await runner.run()
   }
 
   private static func verify(
@@ -142,4 +149,16 @@ enum ShortcutTest {
     print("SHORTCUT-TEST \(line)")
     fflush(stdout)
   }
+}
+
+nonisolated private protocol RunnableIntent {
+  func run() async throws
+}
+
+nonisolated private struct IntentRunner<Intent: AppIntent> {
+  let intent: Intent
+}
+
+nonisolated extension IntentRunner: RunnableIntent where Intent.PerformResult.Value == Never {
+  func run() async throws { try await intent.callAsFunction(donate: false) }
 }
