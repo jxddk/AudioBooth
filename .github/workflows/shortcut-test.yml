@@ -1,0 +1,91 @@
+name: Shortcut test
+on:
+  push:
+    branches: [ci/shortcut-test]
+jobs:
+  pull-request:
+    name: PR as it is (lint, simulator and device)
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - run: git checkout -q HEAD~1 && git log -1 --stat
+      - run: xcrun swift-format lint --strict $(git ls-files 'PlayerIntents/*.swift') AudioBooth/AudioBooth/Services/PlayerManager.swift
+      - name: Build the PR for simulator and device
+        run: |
+          xcodebuild -version
+          status=0
+          for platform in "iOS Simulator" "iOS"; do
+            log="$RUNNER_TEMP/${platform// /-}.log"
+            xcodebuild build -project AudioBooth/AudioBooth.xcodeproj -scheme AudioBooth -destination "generic/platform=$platform" \
+              -derivedDataPath "$RUNNER_TEMP/dd" -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO > "$log" 2>&1 || status=1
+            echo "== $platform"; grep -E 'BUILD (SUCCEEDED|FAILED)|error:|(PlayPodcastEpisodeIntent|PlayerManager|PlayerManagerProtocol)\.swift.*warning:' "$log" | sort -u | head -30
+          done
+          exit $status
+      - name: The action as Shortcuts sees it
+        run: |
+          app=$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphoneos/AudioBooth.app)
+          find "$app" -name extract.actionsdata -path '*AudioBooth.app/Metadata*' -exec jq -c '.actions.PlayPodcastEpisodeIntent | {title: .title.key, openAppWhenRun, parameters: [.parameters[]? | {name, title: .title.key, isOptional}]}' {} \;
+  build:
+    name: Test app
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the test app
+        run: |
+          for archs in "arm64 x86_64" "arm64"; do
+            log="$RUNNER_TEMP/test-app.log"
+            xcodebuild build -project AudioBooth/AudioBooth.xcodeproj -scheme AudioBooth -configuration Debug \
+              -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd-test" \
+              -skipPackagePluginValidation -skipMacroValidation "ARCHS=$archs" ONLY_ACTIVE_ARCH=NO > "$log" 2>&1 && built=1 && break
+            echo "$archs failed"; grep -E 'error:' "$log" | sort -u | head -30
+          done
+          [ "$built" = 1 ]
+          app="$RUNNER_TEMP/dd-test/Build/Products/Debug-iphonesimulator/AudioBooth.app"
+          lipo -archs "$app/AudioBooth"
+          ditto -c -k --keepParent "$app" app.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: app.zip, retention-days: 3 }
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: xcode-27, ios: "27.2", device: "iPhone 17e" }
+          - { os: macos-26-intel, ios: "26.5", device: "iPhone SE (3rd generation)" }
+          - { os: macos-26-intel, ios: "26.5", device: "iPad mini (A17 Pro)" }
+          - { os: macos-15-intel, ios: "18.6", device: "iPhone SE (3rd generation)" }
+          - { os: macos-15-intel, ios: "17.5", device: "iPhone SE (3rd generation)" }
+    name: ${{ matrix.device }}, iOS ${{ matrix.ios }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: app }
+      - name: Audiobookshelf and iOS runtime
+        run: |
+          ditto -x -k app.zip "$RUNNER_TEMP"
+          (xcrun simctl list runtimes | grep -q "iOS ${{ matrix.ios }}" || xcodebuild -downloadPlatform iOS -buildVersion ${{ matrix.ios }} | tail -2) &
+          which ffmpeg ffprobe || brew install -q ffmpeg
+          git clone -q --depth 1 -b v3.0.1 https://github.com/advplyr/audiobookshelf.git "$RUNNER_TEMP/abs"
+          (cd "$RUNNER_TEMP/abs" && npm ci --no-audit --no-fund && npm run build:server && npm run fetch-client) | tail -3
+          wait
+      - run: python3 ci/drive.py "$RUNNER_TEMP/AudioBooth.app" "$RUNNER_TEMP/abs" "${{ matrix.ios }}" "${{ matrix.device }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs ${{ matrix.device }} ${{ matrix.ios }}
+          retention-days: 3
+          path: |
+            ${{ runner.temp }}/work/*.log
+            ${{ runner.temp }}/work/*.png
