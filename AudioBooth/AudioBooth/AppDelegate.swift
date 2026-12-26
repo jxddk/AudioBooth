@@ -78,6 +78,8 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     PlayerManager.shared.restoreLastPlayer()
     PlayerManager.shared.loadNextInQueue()
 
+    ShortcutTest.runIfRequested()
+
     Task { @MainActor in
       await DownloadManager.shared.reattachInFlightDownloads()
       await Audiobookshelf.shared.authentication.checkServersHealth()
