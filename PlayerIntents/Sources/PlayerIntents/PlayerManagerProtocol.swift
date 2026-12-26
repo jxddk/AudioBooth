@@ -5,5 +5,6 @@ public protocol PlayerManagerProtocol: Sendable {
   func pause()
   func play(_ bookID: String) async
   func play(_ bookID: String, at time: TimeInterval) async
+  func play(episodeID: String, podcastID: String, at time: TimeInterval?) async
   func open(_ bookID: String) async
 }
